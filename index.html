@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HTML 转 PPTX (核心内容绝对平铺版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="bg-slate-50 min-h-screen flex flex-col items-center justify-center p-4 font-sans text-slate-800">
+
+    <div class="max-w-xl w-full bg-white shadow-xl rounded-2xl p-8 border border-slate-100">
+        <div class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-slate-900 mb-2">HTML 幻灯片转 PPTX</h1>
+            <p class="text-slate-500 text-sm">【核心绝杀版】：告别浏览器外壳与白边！精准提取真正的内部 Slide 幻灯片块，并 100% 完美铺满 PPT 标准画板，保持极清无损。</p>
+        </div>
+
+        <!-- 拖拽上传区域 -->
+        <div id="dropzone" class="border-2 border-dashed border-slate-300 rounded-xl p-10 text-center cursor-pointer hover:bg-blue-50 hover:border-blue-400 transition-colors duration-200">
+            <i data-lucide="upload-cloud" class="mx-auto h-12 w-12 text-slate-400 mb-4"></i>
+            <p class="text-slate-700 font-medium text-lg mb-1">点击或拖拽 HTML 文件到这里</p>
+            <p class="text-slate-400 text-sm">选择您的 presentation_final.html 文件</p>
+            <input type="file" id="fileInput" accept=".html" class="hidden">
+        </div>
+
+        <!-- 处理日志与进度指示 -->
+        <div id="logContainer" class="mt-8 hidden">
+            <h3 class="font-semibold text-slate-700 mb-2 flex items-center gap-2">
+                <i data-lucide="loader-2" class="h-5 w-5 animate-spin text-blue-500"></i> 处理进度
+            </h3>
+            
+            <div class="mb-4">
+                <div class="flex justify-between text-sm mb-1 text-slate-600 font-medium">
+                    <span id="progressText">准备中...</span>
+                    <span id="progressPercent">0%</span>
+                </div>
+                <div class="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden">
+                    <div id="progressBar" class="bg-blue-500 h-2.5 rounded-full transition-all duration-300 ease-out" style="width: 0%"></div>
+                </div>
+            </div>
+
+            <ul id="log" class="bg-slate-50 border border-slate-100 rounded-lg p-4 text-sm text-slate-600 space-y-2 h-48 overflow-y-auto font-mono">
+            </ul>
+        </div>
+    </div>
+
+    <script>
+        lucide.createIcons();
+
+        const dropzone = document.getElementById('dropzone');
+        const fileInput = document.getElementById('fileInput');
+        const logContainer = document.getElementById('logContainer');
+        const log = document.getElementById('log');
+        const progressText = document.getElementById('progressText');
+        const progressPercent = document.getElementById('progressPercent');
+        const progressBar = document.getElementById('progressBar');
+
+        function addLog(msg, type = 'info') {
+            const li = document.createElement('li');
+            li.innerHTML = msg;
+            if (type === 'error') li.className = 'text-red-500 font-semibold';
+            if (type === 'success') li.className = 'text-green-600 font-semibold';
+            log.appendChild(li);
+            log.scrollTop = log.scrollHeight;
+        }
+
+        dropzone.addEventListener('click', () => fileInput.click());
+        dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('border-blue-500', 'bg-blue-50'); });
+        dropzone.addEventListener('dragleave', () => { dropzone.classList.remove('border-blue-500', 'bg-blue-50'); });
+        dropzone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropzone.classList.remove('border-blue-500', 'bg-blue-50');
+            if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length) handleFile(e.target.files[0]);
+        });
+
+        function handleFile(file) {
+            if (!file.name.endsWith('.html')) {
+                alert('请上传 HTML 格式的文件！');
+                return;
+            }
+            logContainer.classList.remove('hidden');
+            log.innerHTML = ''; 
+            progressBar.classList.replace('bg-red-500', 'bg-blue-500');
+            updateProgress(0, "初始化..."); 
+            dropzone.classList.add('opacity-50', 'pointer-events-none'); 
+            addLog(`> 开始读取文件: ${file.name}`);
+            
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const htmlContent = e.target.result;
+                startConversion(htmlContent);
+            };
+            reader.readAsText(file);
+        }
+
+        function updateProgress(percent, text) {
+            const roundedPercent = Math.min(100, Math.max(0, Math.round(percent)));
+            progressBar.style.width = roundedPercent + '%';
+            progressPercent.textContent = roundedPercent + '%';
+            if (text) progressText.textContent = text;
+        }
+
+        // ==========================================
+        // 核心锁定：PPT 标准 16:9 画板 (10 x 5.625)
+        // 所有的映射都将基于纯粹的幻灯片块计算，免疫浏览器分辨率误差
+        // ==========================================
+        const PPT_WIDTH = 10;
+        const PPT_HEIGHT = 5.625;
+        
+        const INLINE_TAGS = ['A','ABBR','B','BR','CODE','EM','I','LABEL','SPAN','STRONG','SUB','SUP'];
+
+        function rgb2hex(rgb) {
+            let res = rgb.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+            if (!res) res = rgb.match(/^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\)$/);
+            if (!res) return "000000";
+            function hex(x) { return ("0" + parseInt(x).toString(16)).slice(-2); }
+            return (hex(res[1]) + hex(res[2]) + hex(res[3])).toUpperCase();
+        }
+
+        function shouldBakeToImage(el) {
+            if (!el || el.nodeType !== 1) return false;
+            const tag = el.tagName.toUpperCase();
+            
+            // 基础图像与复杂绘图必须留在底图
+            if (['SVG', 'CANVAS', 'IMG', 'FIGURE', 'PICTURE', 'VIDEO', 'IFRAME', 'BUTTON', 'NAV'].includes(tag)) return true;
+
+            // 检测到被标记为包裹段落的，强制不提取文本，使其和公式一起烘焙成图片
+            if (el.hasAttribute('data-bake')) return true;
+
+            return false;
+        }
+
+        // ==========================================
+        // 最新文本坐标映射算法
+        // 不再依赖浏览器视口，只依赖幻灯片自身(slideRect)的纯净空间
+        // ==========================================
+        function collectTextAndHide(win, el, collectedTextObjects, slideRect) {
+            if (!el || el.nodeType !== 1) return;
+
+            if (shouldBakeToImage(el)) return;
+            if (el.closest('[data-bake="true"]')) return;
+
+            const style = win.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
+
+            const children = Array.from(el.childNodes);
+            const hasBlockChild = children.some(c => c.nodeType === 1 && !INLINE_TAGS.includes(c.tagName.toUpperCase()));
+
+            if (!hasBlockChild) {
+                const text = (el.innerText || el.textContent).trim();
+                const rect = el.getBoundingClientRect();
+                
+                // 确保元素不仅有尺寸，而且在当前幻灯片内容区域内
+                if (text.length > 0 && rect.width > 0 && rect.height > 0) {
+                    
+                    // 基于幻灯片实际物理高度映射绝对字号
+                    let fontSizePx = parseFloat(style.fontSize) || 14;
+                    let fontSizePt = (fontSizePx / slideRect.height) * PPT_HEIGHT * 72 * 0.98;
+
+                    const color = rgb2hex(style.color);
+                    let align = style.textAlign;
+                    if (!['left', 'center', 'right', 'justify'].includes(align)) align = 'left';
+
+                    let fontFamily = style.fontFamily ? style.fontFamily.split(',')[0].replace(/['"]/g, '').trim() : 'Arial';
+
+                    const origColor = el.style.getPropertyValue('color');
+                    const origColorPri = el.style.getPropertyPriority('color');
+                    const origFill = el.style.getPropertyValue('-webkit-text-fill-color');
+                    const origFillPri = el.style.getPropertyPriority('-webkit-text-fill-color');
+                    
+                    // 坐标系大修：减去幻灯片左上角原点，免疫一切居中、边距带来的白边偏差
+                    let pptWidth = (rect.width / slideRect.width) * PPT_WIDTH;
+                    let pptHeight = (rect.height / slideRect.height) * PPT_HEIGHT;
+                    let pptX = ((rect.left - slideRect.left) / slideRect.width) * PPT_WIDTH;
+                    let pptY = ((rect.top - slideRect.top) / slideRect.height) * PPT_HEIGHT;
+
+                    // 排版容差缓冲补偿
+                    const WIDTH_BUFFER = 0.05; 
+                    if (align === 'center') {
+                        pptWidth += WIDTH_BUFFER;
+                        pptX -= (WIDTH_BUFFER / 2); 
+                    } else if (align === 'right') {
+                        pptWidth += WIDTH_BUFFER;
+                        pptX -= WIDTH_BUFFER;       
+                    } else {
+                        pptWidth += WIDTH_BUFFER;
+                    }
+                    pptHeight += 0.05; 
+
+                    collectedTextObjects.push({
+                        element: el,
+                        restore: () => {
+                            origColor ? el.style.setProperty('color', origColor, origColorPri) : el.style.removeProperty('color');
+                            origFill ? el.style.setProperty('-webkit-text-fill-color', origFill, origFillPri) : el.style.removeProperty('-webkit-text-fill-color');
+                            el.style.removeProperty('text-decoration-color');
+                        },
+                        text: text,
+                        opts: {
+                            x: pptX,
+                            y: pptY,
+                            w: pptWidth, 
+                            h: pptHeight,
+                            fontSize: fontSizePt,
+                            fontFace: fontFamily,
+                            color: color,
+                            align: align,
+                            valign: 'top',
+                            margin: [0, 0, 0, 0],
+                            autoFit: false,
+                            wrap: true, 
+                            bold: style.fontWeight === 'bold' || parseInt(style.fontWeight) >= 600,
+                            italic: style.fontStyle === 'italic',
+                            bullet: el.tagName.toUpperCase() === 'LI'
+                        }
+                    });
+                    
+                    el.style.setProperty('color', 'transparent', 'important');
+                    el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important');
+                    el.style.setProperty('text-decoration-color', 'transparent', 'important');
+                }
+                return; 
+            }
+
+            for (let child of children) {
+                if (child.nodeType === 1) {
+                    collectTextAndHide(win, child, collectedTextObjects, slideRect);
+                }
+            }
+        }
+
+        async function loadScriptWithFallback(targetDoc, urls) {
+            for (const url of urls) {
+                try {
+                    await new Promise((resolve, reject) => {
+                        const script = targetDoc.createElement('script');
+                        script.src = url;
+                        script.onload = resolve;
+                        script.onerror = () => reject(new Error("Load failed"));
+                        targetDoc.head.appendChild(script);
+                    });
+                    return; 
+                } catch (e) {
+                    console.warn(`[CDN备用切换] 无法加载: ${url}`);
+                }
+            }
+            throw new Error(`外部依赖加载失败，请检查网络环境。`);
+        }
+
+        async function startConversion(html) {
+            let iframe;
+            try {
+                addLog("> [1/5] 正在准备依赖引擎 (PPTXGenJS)...");
+                updateProgress(5, "正在加载依赖库...");
+                
+                if (typeof window.PptxGenJS === 'undefined') {
+                    await loadScriptWithFallback(document, [
+                        "https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js",
+                        "https://unpkg.com/pptxgenjs@3.12.0/dist/pptxgen.bundle.js",
+                        "https://cdnjs.cloudflare.com/ajax/libs/pptxgenjs/3.12.0/pptxgen.bundle.js"
+                    ]);
+                }
+
+                addLog("> [2/5] 挂载高仿真沙盒环境...");
+                updateProgress(15, "建立无损画布环境...");
+                
+                iframe = document.createElement('iframe');
+                iframe.style.width = '1920px';  
+                iframe.style.height = '1080px';
+                iframe.style.position = 'fixed'; // 使用 fixed 防挤压，使其如真实全屏
+                iframe.style.top = '0';
+                iframe.style.left = '0';
+                iframe.style.opacity = '0.001';
+                iframe.style.pointerEvents = 'none';
+                iframe.style.zIndex = '-9999';
+                iframe.style.border = 'none';
+                iframe.style.margin = '0';
+                iframe.style.padding = '0';
+                iframe.srcdoc = html;
+                
+                await new Promise((resolve, reject) => {
+                    iframe.onload = async () => {
+                        try {
+                            const win = iframe.contentWindow;
+                            const doc = iframe.contentDocument;
+
+                            // 让沙盒中的网页自由铺展
+                            const resetStyle = doc.createElement('style');
+                            resetStyle.innerHTML = `::-webkit-scrollbar { display: none !important; }`;
+                            doc.head.appendChild(resetStyle);
+
+                            win.dispatchEvent(new Event('resize'));
+
+                            addLog("> [3/5] 部署 4K 无损截屏引擎...");
+                            updateProgress(25, "部署图像引擎...");
+                            
+                            await loadScriptWithFallback(doc, [
+                                "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js",
+                                "https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js",
+                                "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"
+                            ]);
+
+                            addLog("  [清场动作] 彻底隐藏公式盲文防止残影...");
+                            updateProgress(35, "匹配视觉和谐比例...");
+                            
+                            if(doc.fonts && doc.fonts.ready) {
+                                await doc.fonts.ready;
+                            }
+                            await new Promise(r => setTimeout(r, 2000)); 
+
+                            doc.querySelectorAll('.katex-mathml').forEach(el => {
+                                el.style.display = 'none';
+                                el.style.opacity = '0';
+                            });
+
+                            // 锁定段落包裹，防止第 14 页的公式乱码错位
+                            const mathElements = doc.querySelectorAll('.katex, .math, mjx-container, [id*="eq"]');
+                            mathElements.forEach(el => {
+                                el.setAttribute('data-bake', 'true');
+                                const block = el.closest('p, li, td, th, h1, h2, h3, h4, div.equation-container');
+                                if (block && !['SECTION','BODY','MAIN','ARTICLE'].includes(block.tagName) && !block.classList.contains('slide')) {
+                                    block.setAttribute('data-bake', 'true');
+                                }
+                            });
+
+                            const PptxGenConstructor = window.PptxGenJS || window.pptxgen;
+                            if (typeof PptxGenConstructor !== 'function') throw new Error("PptxGenJS 加载失败。");
+                            
+                            const pptx = new PptxGenConstructor();
+                            
+                            // 回归绝对标准 16:9 画板
+                            pptx.layout = 'LAYOUT_16x9';
+
+                            let totalSlides = win.total;
+                            if (typeof totalSlides === 'undefined' || totalSlides <= 0) {
+                                const slides = doc.querySelectorAll('.slide, section');
+                                totalSlides = slides.length > 0 ? slides.length : 1;
+                            }
+
+                            addLog(`> [4/5] 检测到 ${totalSlides} 张核心幻灯片，剥离外壳进行 100% 绝对铺满...`);
+
+                            const progressBase = 35;
+                            const progressRange = 50;
+
+                            for (let i = 0; i < totalSlides; i++) {
+                                let currentProgress = progressBase + (i / totalSlides) * progressRange;
+                                updateProgress(currentProgress, `提纯核心幻灯片第 ${i + 1} / ${totalSlides} 页...`);
+
+                                if (typeof win.go === 'function') {
+                                    win.go(i);
+                                } else {
+                                    const slides = doc.querySelectorAll('.slide, section');
+                                    slides.forEach((s, idx) => {
+                                        s.style.display = idx === i ? 'block' : 'none';
+                                        if(s.classList) s.classList.toggle('active', idx === i);
+                                    });
+                                }
+
+                                await new Promise(r => setTimeout(r, 800));
+
+                                // ==========================================
+                                // 终极绝杀：不再截取带有巨大白边和底栏 UI 的 body
+                                // 而是精准寻找核心内容块 .slide，剥除一切杂质！
+                                // ==========================================
+                                let activeSlide = doc.querySelectorAll('.slide, section')[i];
+                                if (!activeSlide) activeSlide = doc.body;
+
+                                const slideRect = activeSlide.getBoundingClientRect();
+
+                                const collectedTextObjects = [];
+                                // 从最纯粹的幻灯片容器开始扫描和映射坐标
+                                collectTextAndHide(win, activeSlide, collectedTextObjects, slideRect);
+
+                                await new Promise(r => setTimeout(r, 100));
+
+                                // 仅针对这块没有任何白边的纯粹幻灯片进行 4K 级图像捕获！
+                                const canvas = await win.html2canvas(activeSlide, {
+                                    scale: 4, 
+                                    useCORS: true, 
+                                    allowTaint: true,
+                                    logging: false,
+                                    backgroundColor: '#ffffff'
+                                });
+
+                                // 输出极限无损 PNG
+                                const imgData = canvas.toDataURL('image/png'); 
+                                const slide = pptx.addSlide();
+                                
+                                // 现在，这张剔除了所有外壳白边的纯粹底图，将被强制 100% 铺满整个 PPT 画板！
+                                slide.addImage({ data: imgData, x: 0, y: 0, w: PPT_WIDTH, h: PPT_HEIGHT });
+
+                                for (const item of collectedTextObjects) {
+                                    slide.addText(item.text, item.opts);
+                                }
+
+                                for (const item of collectedTextObjects) {
+                                    item.restore();
+                                }
+                            }
+
+                            addLog("> [5/5] 正在打包并生成终极超清 PPTX 文件...");
+                            updateProgress(85, "构建无损文档，准备下载...");
+                            await pptx.writeFile({ fileName: 'Converted_Presentation_Absolute_Perfect.pptx' });
+                            
+                            addLog("✅ 剥壳平铺版转换大功告成！文件自动下载。", "success");
+                            updateProgress(100, "转换成功！文件已生成。");
+                            resolve();
+
+                        } catch (err) {
+                            reject(err);
+                        }
+                    };
+                    
+                    document.body.appendChild(iframe);
+                });
+
+            } catch (err) {
+                addLog(`❌ 转换过程中发生错误: ${err.message}`, "error");
+                updateProgress(100, "发生错误，已终止");
+                progressBar.classList.replace('bg-blue-500', 'bg-red-500'); 
+                console.error(err);
+            } finally {
+                if (iframe && iframe.parentNode) iframe.parentNode.removeChild(iframe);
+                dropzone.classList.remove('opacity-50', 'pointer-events-none'); 
+            }
+        }
+    </script>
+</body>
+</html>
